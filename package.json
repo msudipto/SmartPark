@@ -28,7 +28,7 @@
     "save": "^2.9.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.17"
+    "@babel/core": "^8.1.5"
   },
   "private": true
 }
