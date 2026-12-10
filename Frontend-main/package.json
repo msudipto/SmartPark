@@ -12,11 +12,11 @@
     "@react-native-picker/picker": "^2.9.0",
     "@stripe/stripe-js": "^4.8.0",
     "@stripe/stripe-react-native": "^0.38.6",
-    "expo": "51.0.35",
-    "expo-constants": "~16.0.2",
-    "expo-linking": "~6.3.1",
+    "expo": "58.1.2",
+    "expo-constants": "~58.0.16",
+    "expo-linking": "~58.0.17",
     "expo-location": "~17.0.1",
-    "expo-router": "~3.5.23",
+    "expo-router": "~58.0.35",
     "expo-status-bar": "~1.12.1",
     "react": "18.3.1",
     "react-native": "0.75.4",
@@ -28,7 +28,7 @@
     "save": "^2.9.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.20.0"
+    "@babel/core": "^7.29.17"
   },
   "private": true
 }
