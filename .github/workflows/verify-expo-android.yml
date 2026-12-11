@@ -39,11 +39,38 @@ jobs:
         run: npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/export" --max-workers 2
       - name: Generate Android sources
         run: npx --no-install expo prebuild --platform android --no-install
+      - name: Cache Gradle's published toolchain resolver for this runner
+        env:
+          PLUGIN_JAR_SHA256: 78b86a47dfdf7697c9bd15da78983fd80da7247d6e02fc106bdf07e0388b60a8
+        run: |
+          repo="$RUNNER_TEMP/gradle-plugin-cache"
+          marker=org/gradle/toolchains/foojay-resolver-convention/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin/1.0.0/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin-1.0.0
+          impl=org/gradle/toolchains/foojay-resolver/1.0.0/foojay-resolver-1.0.0
+          mkdir -p "$repo/$(dirname "$marker")" "$repo/$(dirname "$impl")" "$HOME/.gradle/init.d"
+          for file in "$marker.pom" "$impl.pom" "$impl.module" "$impl.jar"; do
+            curl --fail --location --retry 3 --retry-delay 3 --silent --show-error "https://plugins.gradle.org/m2/$file" --output "$repo/$file"
+          done
+          echo "$PLUGIN_JAR_SHA256  $repo/$impl.jar" | sha256sum --check
+          cat > "$HOME/.gradle/init.d/foojay-cache.gradle" <<'GRADLE'
+          beforeSettings { settings ->
+            settings.pluginManagement.repositories.exclusiveContent {
+              forRepository {
+                settings.pluginManagement.repositories.maven {
+                  url = new File(System.getenv("RUNNER_TEMP"), "gradle-plugin-cache").toURI()
+                }
+              }
+              filter {
+                includeModule("org.gradle.toolchains.foojay-resolver-convention", "org.gradle.toolchains.foojay-resolver-convention.gradle.plugin")
+                includeModule("org.gradle.toolchains", "foojay-resolver")
+              }
+            }
+          }
+          GRADLE
       - name: Compile the Android release APK
         working-directory: android
         env:
           NODE_ENV: production
-        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g'
+        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain --info
       - name: Verify the APK signature, application ID and bundled JavaScript
         run: |
           apk=android/app/build/outputs/apk/release/app-release.apk
