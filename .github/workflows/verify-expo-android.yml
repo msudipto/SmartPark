@@ -2,78 +2,92 @@ name: Verify SmartPark Android release build
 
 on:
   push:
-    branches:
-      - build/verify-expo-android-5dca617
+    branches: [build/verify-expo-android-5dca617]
 
 permissions:
   contents: read
 
-jobs:
-  android:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    env:
-      CI: '1'
-      EXPO_NO_TELEMETRY: '1'
-      EXPO_NO_DOTENV: '1'
-    steps:
-      - name: Check out the merged SmartPark revision
-        uses: actions/checkout@v4
-        with:
-          ref: 5dca6170bea43f90d8b227efaf5aa8209a9ad13b
-          persist-credentials: false
+env:
+  CI: '1'
+  EXPO_NO_DOTENV: '1'
+  EXPO_NO_TELEMETRY: '1'
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 56f7d764766a8aaf755aaeb93819dd90e30d81e8
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: '24'
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - name: Generate the shared lockfile without lifecycle scripts
+        run: |
+          cmp package.json Frontend-main/package.json
+          mkdir "$RUNNER_TEMP/lock"
+          cp package.json package-lock.json "$RUNNER_TEMP/lock/"
+          cd "$RUNNER_TEMP/lock"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Verify the generated lockfile
+        run: sha256sum "$RUNNER_TEMP/lock/package-lock.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-lock
+          path: ${{ runner.temp }}/lock/package-lock.json
+          retention-days: 3
+  android:
+    needs: lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 56f7d764766a8aaf755aaeb93819dd90e30d81e8
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Install locked dependencies
-        run: npm ci --legacy-peer-deps --include=dev --no-audit --no-fund
-
-      - name: Generate the native Android project
-        run: npx --no-install expo prebuild --platform android --no-install
-
-      - name: Check installed SDK versions
-        continue-on-error: true
-        run: npx --no-install expo install --check
-
-      - name: Test production JavaScript bundling independently
-        continue-on-error: true
-        env:
-          NODE_ENV: production
-        run: npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/expo-export" --max-workers 2
-
-      - name: Enable generated BuildConfig fields in the installed maps module
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-lock
+          path: ${{ runner.temp }}/lock
+      - name: Install the exact locked versions
         run: |
-          test -f node_modules/react-native-maps/android/build.gradle
-          echo 'android.buildFeatures.buildConfig = true' >> node_modules/react-native-maps/android/build.gradle
-
-      - name: Assemble the release APK
+          cp "$RUNNER_TEMP/lock/package-lock.json" package-lock.json
+          cp package-lock.json Frontend-main/package-lock.json
+          npm ci --include=dev --no-audit --no-fund
+      - name: Check Expo SDK compatibility
+        run: npx --no-install expo install --check
+      - name: Bundle Android JavaScript and assets
+        run: npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/export" --max-workers 2
+      - name: Generate Android sources
+        run: npx --no-install expo prebuild --platform android --no-install
+      - name: Compile the Android release APK
         working-directory: android
         env:
           NODE_ENV: production
         run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain
-
-      - name: Verify the APK contains the embedded app
+      - name: Verify the APK signature, application ID and bundled JavaScript
         run: |
           apk=android/app/build/outputs/apk/release/app-release.apk
           test -s "$apk"
+          tools_dir=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools_dir/apksigner" verify --verbose "$apk"
+          "$tools_dir/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.wacboss.smartpark'" "$RUNNER_TEMP/badging.txt"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
-          grep -Fx AndroidManifest.xml "$RUNNER_TEMP/apk-entries.txt"
-          grep -Fx assets/index.android.bundle "$RUNNER_TEMP/apk-entries.txt"
+          grep -Fx 'assets/index.android.bundle' "$RUNNER_TEMP/apk-entries.txt"
           sha256sum "$apk"
-
-      - name: Save the verified APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: SmartPark-android-release
           path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
           if-no-files-found: error
-          retention-days: 7
