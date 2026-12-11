@@ -64,6 +64,9 @@ jobs:
                 includeModule("org.gradle.toolchains", "foojay-resolver")
               }
             }
+            settings.pluginManagement.repositories.google()
+            settings.pluginManagement.repositories.mavenCentral()
+            settings.pluginManagement.repositories.gradlePluginPortal()
           }
           GRADLE
       - name: Compile the Android release APK
