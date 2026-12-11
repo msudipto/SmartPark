@@ -13,55 +13,25 @@ env:
   EXPO_NO_TELEMETRY: '1'
 
 jobs:
-  lock:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 56f7d764766a8aaf755aaeb93819dd90e30d81e8
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Generate the shared lockfile without lifecycle scripts
-        run: |
-          cmp package.json Frontend-main/package.json
-          mkdir "$RUNNER_TEMP/lock"
-          cp package.json package-lock.json "$RUNNER_TEMP/lock/"
-          cd "$RUNNER_TEMP/lock"
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-      - name: Verify the generated lockfile
-        run: sha256sum "$RUNNER_TEMP/lock/package-lock.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: npm-lock
-          path: ${{ runner.temp }}/lock/package-lock.json
-          retention-days: 3
   android:
-    needs: lock
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
-          ref: 56f7d764766a8aaf755aaeb93819dd90e30d81e8
+          ref: 0001338b1e142bfed993fb24cfb251a0dbbea3d8
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/download-artifact@v4
-        with:
-          name: npm-lock
-          path: ${{ runner.temp }}/lock
-      - name: Install the exact locked versions
+      - name: Install committed dependencies
         run: |
-          cp "$RUNNER_TEMP/lock/package-lock.json" package-lock.json
-          cp package-lock.json Frontend-main/package-lock.json
+          cmp package.json Frontend-main/package.json
+          cmp package-lock.json Frontend-main/package-lock.json
           npm ci --include=dev --no-audit --no-fund
       - name: Check Expo SDK compatibility
         run: npx --no-install expo install --check
@@ -73,7 +43,7 @@ jobs:
         working-directory: android
         env:
           NODE_ENV: production
-        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain
+        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g'
       - name: Verify the APK signature, application ID and bundled JavaScript
         run: |
           apk=android/app/build/outputs/apk/release/app-release.apk
@@ -85,9 +55,75 @@ jobs:
           unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
           grep -Fx 'assets/index.android.bundle' "$RUNNER_TEMP/apk-entries.txt"
           sha256sum "$apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: SmartPark-android-release
           path: android/app/build/outputs/apk/release/app-release.apk
           retention-days: 14
           if-no-files-found: error
+  smoke:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: SmartPark-android-release
+          path: apk
+      - name: Prepare emulator smoke test
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          cat > "$RUNNER_TEMP/smoke.py" <<'PY'
+          import re
+          import subprocess
+          import time
+          import xml.etree.ElementTree as ET
+          
+          def adb(*args):
+              return subprocess.check_output(["adb", *args], text=True, stderr=subprocess.STDOUT)
+          
+          def find(label, timeout=55):
+              deadline = time.monotonic() + timeout
+              while time.monotonic() < deadline:
+                  if not adb("shell", "pidof", "com.wacboss.smartpark").strip():
+                      raise RuntimeError("The app process stopped")
+                  try:
+                      adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
+                      tree = ET.fromstring(adb("shell", "cat", "/sdcard/window.xml"))
+                  except (ET.ParseError, subprocess.CalledProcessError):
+                      time.sleep(1)
+                      continue
+                  for node in tree.iter("node"):
+                      attrs = node.attrib
+                      if attrs.get("text") == label or attrs.get("content-desc", "").split(",")[0] == label:
+                          return attrs
+                  time.sleep(1)
+              raise RuntimeError(f"Timed out waiting for {label}")
+          
+          def tap(label):
+              attrs = find(label)
+              x1, y1, x2, y2 = map(int, re.findall(r"\d+", attrs["bounds"]))
+              adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+          
+          adb("install", "-r", "-g", "apk/app-release.apk")
+          adb("emu", "geo", "fix", "-93.65", "42.03")
+          adb("shell", "am", "start", "-W", "-n", "com.wacboss.smartpark/.MainActivity")
+          for tab in ("Home", "Park", "Reserve"):
+              find(tab)
+          tap("Park")
+          find("Settings!")
+          tap("Reserve")
+          find("Checkout")
+          tap("Home")
+          find("Reserve")
+          print("The release APK launched and its Park, Reserve and Home tabs responded.")
+          PY
+      - name: Install and exercise the signed release APK
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: python "$RUNNER_TEMP/smoke.py" || { adb logcat -b crash -d -t 100; adb logcat -d -s ReactNativeJS:E | tail -40; exit 1; }
