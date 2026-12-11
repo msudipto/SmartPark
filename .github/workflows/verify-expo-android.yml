@@ -1,0 +1,64 @@
+name: Verify SmartPark Android release build
+
+on:
+  push:
+    branches:
+      - build/verify-expo-android-5dca617
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_DOTENV: '1'
+    steps:
+      - name: Check out the merged SmartPark revision
+        uses: actions/checkout@v4
+        with:
+          ref: 5dca6170bea43f90d8b227efaf5aa8209a9ad13b
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --include=dev --no-audit --no-fund
+
+      - name: Generate the native Android project
+        run: npx --no-install expo prebuild --platform android --no-install
+
+      - name: Assemble the release APK
+        working-directory: android
+        env:
+          NODE_ENV: production
+        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain
+
+      - name: Verify the APK contains the embedded app
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+          grep -Fx AndroidManifest.xml "$RUNNER_TEMP/apk-entries.txt"
+          grep -Fx assets/index.android.bundle "$RUNNER_TEMP/apk-entries.txt"
+          sha256sum "$apk"
+
+      - name: Save the verified APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartPark-android-release
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
