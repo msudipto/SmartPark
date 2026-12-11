@@ -1,12 +1,14 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
+import { useRouter } from 'expo-router';
 import MapView, { Marker, Callout } from 'react-native-maps';
 import { StyleSheet, View, TouchableOpacity, Text } from 'react-native';
 import * as Location from 'expo-location';
 import { ActivityIndicator } from 'react-native-paper';
 import SearchBar from '../Components/SearchBar';
 
-export default function Home({ navigation }) {
+export default function Home() {
+  const router = useRouter();
   const [location, setLocation] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
   const [region, setRegion] = useState({
@@ -42,8 +44,7 @@ export default function Home({ navigation }) {
   }, []);
 
   const handleReservePress = () => {
-    // Navigate to the reservation page
-    navigation.navigate('Reserve');  // Ensure 'Reserve' is the correct name of your screen
+    router.navigate('/reserve');
   };
 
   if (errorMsg) {
