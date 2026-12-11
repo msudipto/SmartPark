@@ -13,7 +13,24 @@ env:
   EXPO_NO_TELEMETRY: '1'
 
 jobs:
+  npm-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 64c8fc1ad12b4565463b1e50e55d0dbd89de1dc3
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Audit both committed npm dependency trees
+        run: |
+          cmp package.json Frontend-main/package.json
+          cmp package-lock.json Frontend-main/package-lock.json
+          npm audit --package-lock-only --audit-level=low --registry=https://registry.npmjs.org
   android:
+    if: "${{ !contains(github.event.head_commit.message, '[audit-only]') }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
