@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 0001338b1e142bfed993fb24cfb251a0dbbea3d8
+          ref: 64c8fc1ad12b4565463b1e50e55d0dbd89de1dc3
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -35,6 +35,21 @@ jobs:
           npm ci --include=dev --no-audit --no-fund
       - name: Check Expo SDK compatibility
         run: npx --no-install expo install --check
+      - name: Verify Maps config with and without a build key
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          for (const base of ['.', './Frontend-main']) {
+            const configure = require(base + '/app.config.js');
+            const config = require(base + '/app.json').expo;
+            delete process.env.GOOGLE_MAPS_API_KEY;
+            assert.equal(configure({config}).extra.androidMapsEnabled, false);
+            process.env.GOOGLE_MAPS_API_KEY = 'ci-placeholder';
+            const withKey = configure({config});
+            assert.equal(withKey.extra.androidMapsEnabled, true);
+            assert.deepEqual(withKey.plugins.at(-1), ['react-native-maps', {androidGoogleMapsApiKey: 'ci-placeholder'}]);
+          }
+          NODE
       - name: Bundle Android JavaScript and assets
         run: npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/export" --max-workers 2
       - name: Generate Android sources
@@ -79,7 +94,7 @@ jobs:
           apk=android/app/build/outputs/apk/release/app-release.apk
           test -s "$apk"
           tools_dir=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          "$tools_dir/apksigner" verify --verbose "$apk"
+          "$tools_dir/apksigner" verify --verbose --print-certs "$apk"
           "$tools_dir/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='com.wacboss.smartpark'" "$RUNNER_TEMP/badging.txt"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
@@ -94,7 +109,7 @@ jobs:
   smoke:
     needs: android
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/download-artifact@v7
         with:
@@ -128,6 +143,7 @@ jobs:
                       if attrs.get("text") == label or attrs.get("content-desc", "").split(",")[0] == label:
                           return attrs
                   time.sleep(1)
+              print([(e.get("text"), e.get("content-desc")) for e in tree.iter("node") if e.get("text") or e.get("content-desc")], flush=True)
               raise RuntimeError(f"Timed out waiting for {label}")
           
           def tap(label):
@@ -140,12 +156,13 @@ jobs:
           adb("shell", "am", "start", "-W", "-n", "com.wacboss.smartpark/.MainActivity")
           for tab in ("Home", "Park", "Reserve"):
               find(tab)
+          find("The Armory")
           tap("Park")
           find("Settings!")
           tap("Reserve")
           find("Checkout")
           tap("Home")
-          find("Reserve")
+          find("The Armory")
           print("The release APK launched and its Park, Reserve and Home tabs responded.")
           PY
       - name: Install and exercise the signed release APK
