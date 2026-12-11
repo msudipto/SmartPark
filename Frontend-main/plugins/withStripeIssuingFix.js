@@ -1,4 +1,4 @@
-const { withProjectBuildGradle } = require('expo/config-plugins');
+const { withAppBuildGradle, withProjectBuildGradle } = require('expo/config-plugins');
 
 // Stripe 0.81.0 declares Issuing as compileOnly. Android release lint still
 // resolves its private Google SDK. Limit the upstream exclusion to that edge.
@@ -16,9 +16,17 @@ subprojects {
 `;
 
 module.exports = function withStripeIssuingFix(config) {
-  return withProjectBuildGradle(config, (config) => {
+  config = withProjectBuildGradle(config, (config) => {
     if (!config.modResults.contents.includes(issuingDependencyFix)) {
       config.modResults.contents += issuingDependencyFix;
+    }
+    return config;
+  });
+
+  return withAppBuildGradle(config, (config) => {
+    const rules = "android.buildTypes.release.proguardFile(rootProject.file('../plugins/stripe-issuing.pro'))";
+    if (!config.modResults.contents.includes(rules)) {
+      config.modResults.contents += '\n' + rules + '\n';
     }
     return config;
   });
