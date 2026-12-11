@@ -40,6 +40,21 @@ jobs:
       - name: Generate the native Android project
         run: npx --no-install expo prebuild --platform android --no-install
 
+      - name: Check installed SDK versions
+        continue-on-error: true
+        run: npx --no-install expo install --check
+
+      - name: Test production JavaScript bundling independently
+        continue-on-error: true
+        env:
+          NODE_ENV: production
+        run: npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/expo-export" --max-workers 2
+
+      - name: Enable generated BuildConfig fields in the installed maps module
+        run: |
+          test -f node_modules/react-native-maps/android/build.gradle
+          echo 'android.buildFeatures.buildConfig = true' >> node_modules/react-native-maps/android/build.gradle
+
       - name: Assemble the release APK
         working-directory: android
         env:
