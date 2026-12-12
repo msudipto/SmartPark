@@ -5,9 +5,9 @@ const path = require('node:path')
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') })
 
 const app = express()
-const port = process.env.PORT
+const port = process.env.PORT || 3000
 
-const connection = mysql.createConnection({
+const pool = mysql.createPool({
     host: process.env.DB_HOST,
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
@@ -32,7 +32,7 @@ const spotsLimiter = rateLimit({
 
 // Run the limiter before the database handler.
 app.get('/getSpots', spotsLimiter, (req, res) => {
-  connection.query('SELECT * FROM Spots', (error, results) => {
+  pool.query('SELECT * FROM Spots', (error, results) => {
     if (error) {
       console.error('GET /getSpots database error:', error.code);
 
@@ -45,6 +45,6 @@ app.get('/getSpots', spotsLimiter, (req, res) => {
   });
 });
 
-app.listen(port, () => {
-    console.log(`Example app listening on port ${port}`)
+app.listen(port, process.env.HOST, () => {
+    console.log(`SmartPark server listening on port ${port}`)
 })
