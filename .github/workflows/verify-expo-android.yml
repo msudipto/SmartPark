@@ -13,22 +13,41 @@ env:
   EXPO_NO_TELEMETRY: '1'
 
 jobs:
-  server:
+  integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: acf986bcf9ef1d6f0bf72fff2daf713fbb791478
+          ref: bbb923221bf2f326dabd250a8b0758bd4e0fb9fd
           persist-credentials: false
+          fetch-depth: 0
+      - name: Combine the tested backend with the Android patch in the runner
+        run: |
+          git -c user.name=CI -c user.email=ci@localhost merge --no-commit --no-ff 82d6fcb46aef47f1377c9fb6a8d7d20f268fc345
+          git write-tree
+          test "$(git write-tree)" = "1a07aec33da890d1d6220a3ee988ca34d6ee203d"
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Install and audit the exact local server revision
+      - name: Audit the server and both Expo manifests
         run: |
-          echo "773bd3081c7e40277c99b868004fcf4e686702e08035030473074fe10de7cc80  backend/index.js" | sha256sum -c
+          test -z "$(git ls-files -- node_modules/)"
+          echo "0f4a3f5fd6d67b21cdd1452657857201dc3182e00a4623eff30c28bf1b1a84d4  backend/package-lock.json" | sha256sum --check
           npm ci --prefix backend --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm ci --prefix Frontend-main --no-audit --no-fund
           npm audit --prefix backend --audit-level=low
+          npm audit --package-lock-only --audit-level=low
+          npm audit --prefix Frontend-main --package-lock-only --audit-level=low
+          npm ls --prefix backend express express-rate-limit mysql2 qs path-to-regexp proxy-addr body-parser
+      - name: Verify Expo exports alongside the installed server
+        run: |
+          npx --no-install expo install --check
+          npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/root-export" --max-workers 2
+          cd Frontend-main
+          npx --no-install expo install --check
+          npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/second-export" --max-workers 2
       - name: Start node index.js before MySQL and verify recovery, query results and request limits
         env:
           HOST: 127.0.0.1
