@@ -1,114 +1,72 @@
-import { useStripe } from "@stripe/stripe-react-native";
-import { useState, useEffect} from "react";
-import { View, Button, Text, TouchableOpacity, StyleSheet} from "react-native";
-
+import { useRef, useState } from 'react';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { initStripe, initPaymentSheet, presentPaymentSheet } from '@stripe/stripe-react-native';
+import { apiUrl, request } from '../../lib/parking';
 
 export default function CheckoutScreen() {
-  const { initPaymentSheet, presentPaymentSheet } = useStripe();
+  const session = useRef(null);
+  const busy = useRef(false);
   const [loading, setLoading] = useState(false);
+  const [complete, setComplete] = useState(false);
+  const [message, setMessage] = useState('');
+  const configured = apiUrl?.startsWith('https://');
 
-  const initializePaymentSheet = async () => {
-    const { error } = await initPaymentSheet({
-      merchantDisplayName: "Example, Inc.",
-      eturnURL: 'your-app://stripe-redirect',
-      intentConfiguration: {
-        mode: {
-          amount: 1099,
-          currencyCode: 'USD',
-        },
-        confirmHandler: confirmHandler
+  async function checkout() {
+    if (busy.current || complete || !configured) return;
+    busy.current = true;
+    setLoading(true);
+    setMessage('');
+    try {
+      if (!session.current) {
+        const { data } = await request('/checkout-config');
+        if (!data.publishableKey?.startsWith('pk_test_') || !data.checkoutId) {
+          throw new Error('Missing Stripe test configuration.');
+        }
+        session.current = data;
       }
-    });
-    if (error) {
-      console.log(error)
-    }
-  };
-
-  useEffect(() => {
-    initializePaymentSheet()
-      .then(setLoading(true));
-  }, []);
-
-  const confirmHandler = async (paymentMethod, shouldSavePaymentMethod, intentCreationCallback) => {
-    const confirmHandler = async (paymentMethod, shouldSavePaymentMethod, intentCreationCallback) => {
-      // Make a request to your own server.
-      const response = await fetch(`${API_URL}/create-intent`, {
+      const { publishableKey, checkoutId } = session.current;
+      await initStripe({ publishableKey, urlScheme: 'smart-park' });
+      const { data } = await request('/create-intent', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-      }});
-      // Call the `intentCreationCallback` with your server response's client secret or error
-      const { client_secret, error } = await response.json();
-      if (client_secret) {
-        intentCreationCallback({clientSecret: client_secret});
-      } else {
-        intentCreationCallback({error});
-      }
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkoutId }),
+      });
+      if (!data.client_secret) throw new Error('Missing payment intent.');
+      const setup = await initPaymentSheet({
+        merchantDisplayName: 'SmartPark',
+        paymentIntentClientSecret: data.client_secret,
+        returnURL: 'smart-park://stripe-redirect',
+      });
+      if (setup.error) throw setup.error;
+      const { error } = await presentPaymentSheet();
+      if (error?.code === 'Canceled') return;
+      if (error) throw error;
+      setComplete(true);
+      setMessage('Test payment completed. No parking spot was reserved.');
+    } catch {
+      setMessage('Could not open test checkout. Please try again.');
+    } finally {
+      busy.current = false;
+      setLoading(false);
     }
   }
 
-  const didTapCheckoutButton = async () => {
-    const { error } = await presentPaymentSheet();
-
-    if (error) {
-      if (error.code === PaymentSheetError.Canceled) {
-        // Customer canceled - you should probably do nothing
-      } else {
-        // PaymentSheet encountered an unrecoverable error. You can display the error to the user, log it, etc.
-      }
-      console.log(error)
-    } else {
-      // Payment completed - show a confirmation screen.
-    }
-  }
-
-//   return (
-//     <View>
-//       <Button
-//         variant="primary"
-//         disabled={!loading}
-//         title="Checkout"
-//         onPress={didTapCheckoutButton}
-//       />
-//     </View>
-//   );
-// }
-return (
-  <View style={styles.container}>
-    <TouchableOpacity
-      style={[styles.button]}
-      disabled={!loading}
-      onPress={didTapCheckoutButton}
-      
-      //title="Checkout"
-      mode="contained"
-    >
-      <Text style={styles.buttonText}>Checkout</Text>
-    </TouchableOpacity>
- 
-  </View>
-);
+  const disabled = !configured || loading || complete;
+  return (
+    <View style={styles.container}>
+      <Text>{configured ? 'Stripe test mode · $10.99' : 'Checkout requires a connected SmartPark server.'}</Text>
+      <TouchableOpacity accessibilityRole="button" style={[styles.button, disabled && styles.disabled]}
+        disabled={disabled} onPress={checkout}>
+        <Text style={styles.label}>{loading ? 'Opening…' : 'Checkout'}</Text>
+      </TouchableOpacity>
+      {message ? <Text accessibilityLiveRegion="polite">{message}</Text> : null}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
-container: {
-  flex: 1,
-  justifyContent: 'center',
-  alignItems: 'center',
-  padding: 20,
-},
-button: {
-  backgroundColor: '#AAEFFF' , // Light purple color
-  padding: 20, // Increae padding for a larger button
-  borderRadius: 10, // Rounded corners
-  width: '100%', // Full width
-  alignItems: 'center', // Center text horizontally
-  justifyContent: 'center', // Center text vertically
-},
-buttonText: {
-  fontSize: 18, // Larger font size
-  color: '#000', // Text color
-},
+  container: { alignItems: 'center', padding: 20, gap: 10 },
+  button: { backgroundColor: '#AAEFFF', padding: 16, borderRadius: 10, width: '100%', alignItems: 'center' },
+  disabled: { backgroundColor: '#ddd' },
+  label: { fontSize: 18, color: '#111', fontWeight: 'bold' },
 });
- 
-  

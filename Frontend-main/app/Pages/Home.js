@@ -5,11 +5,8 @@ import { useRouter } from 'expo-router';
 import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import MapView, { Callout, Marker } from 'react-native-maps';
 import SearchBar from '../Components/SearchBar';
+import { armory, openArmoryMap, useAvailability } from '../../lib/parking';
 
-const armory = {
-  latitude: 42.02962944614904,
-  longitude: -93.65165725516594,
-};
 const initialRegion = { ...armory, latitudeDelta: 0.05, longitudeDelta: 0.05 };
 const mapAvailable = Platform.OS !== 'android'
   || Constants.executionEnvironment === ExecutionEnvironment.StoreClient
@@ -17,6 +14,7 @@ const mapAvailable = Platform.OS !== 'android'
 
 export default function Home() {
   const router = useRouter();
+  const { status } = useAvailability();
   const [canShowUserLocation, setCanShowUserLocation] = useState(false);
 
   useEffect(() => {
@@ -31,7 +29,7 @@ export default function Home() {
   const lotDetails = (
     <>
       <Text style={styles.lotName}>The Armory</Text>
-      <Text>Available Spots: 5</Text>
+      <Text>{status}</Text>
       <TouchableOpacity style={styles.reserveButton} onPress={() => router.navigate('/reserve')}>
         <Text style={styles.reserveButtonText}>Reserve</Text>
       </TouchableOpacity>
@@ -41,8 +39,10 @@ export default function Home() {
   if (!mapAvailable) {
     return (
       <View style={styles.fallback}>
-        <Text>Map unavailable in this build.</Text>
         {lotDetails}
+        <TouchableOpacity accessibilityRole="link" onPress={openArmoryMap} style={styles.mapLink}>
+          <Text style={styles.linkText}>Open in Google Maps</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -52,7 +52,7 @@ export default function Home() {
       <MapView style={styles.map} initialRegion={initialRegion}
         showsUserLocation={canShowUserLocation} showsMyLocationButton={false} zoomControlEnabled>
         <Marker coordinate={armory}>
-          <Callout><View style={styles.callout}>{lotDetails}</View></Callout>
+          <Callout onPress={() => router.navigate('/reserve')}><View style={styles.callout}>{lotDetails}</View></Callout>
         </Marker>
       </MapView>
       <View style={styles.searchbarView}>
@@ -74,6 +74,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
+
+  mapLink: { padding: 12 },
+  linkText: { color: '#1558a1', textDecorationLine: 'underline' },
 
   map: {
     width: '100%',
