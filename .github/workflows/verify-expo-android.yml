@@ -13,29 +13,68 @@ env:
   EXPO_NO_TELEMETRY: '1'
 
 jobs:
-  install:
+  server:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: c22d1bfcec1120da02d0411f099ffa32bd17a83e
+          ref: 34c0a8e19102de5375780066d49f7b43728cb69a
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Prepare the locked server dependencies for offline npm ci
+      - name: Install and audit the exact local server revision
         run: |
-          export npm_config_cache="$RUNNER_TEMP/backend-cache"
-          npm ci --prefix backend --ignore-scripts --no-audit --no-fund
-          npm cache verify
-          npm ci --prefix backend --offline --no-audit --no-fund
-          sha256sum index.js backend/index.js backend/package.json backend/package-lock.json
-          tar -czf "$RUNNER_TEMP/npm-cache.tar.gz" -C "$npm_config_cache" _cacache
-          sha256sum "$RUNNER_TEMP/npm-cache.tar.gz"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: SmartPark-backend-offline-cache
-          path: ${{ runner.temp }}/npm-cache.tar.gz
-          retention-days: 1
-          if-no-files-found: error
+          echo "3f7e84d8d6e637b820fb5e67fcea20504872b3daefbb6d8df0edee4adbb4a9b3  backend/index.js" | sha256sum -c
+          npm ci --prefix backend --no-audit --no-fund
+          npm audit --prefix backend --audit-level=low
+      - name: Start node index.js before MySQL and verify recovery, query results and request limits
+        env:
+          HOST: 127.0.0.1
+          DB_HOST: 127.0.0.1
+          DB_USER: parking_test
+          DB: parking_test
+        run: |
+          export DB_PASSWORD="$(openssl rand -hex 18)"
+          echo "::add-mask::$DB_PASSWORD"
+          node index.js &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 6 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ > /dev/null
+          echo 'Server responds on port 3000 before database setup.'
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          fetch('http://127.0.0.1:3000/getSpots').then(async response => {
+            assert.equal(response.status, 500);
+            assert.deepEqual(await response.json(), {error: 'Unable to retrieve spots.'});
+            console.log('The missing database produced a handled HTTP 500.');
+          });
+          NODE
+          kill -0 "$server_pid"
+          sudo systemctl start mysql
+          MYSQL_PWD=root mysql -u root <<SQL
+          CREATE DATABASE parking_test;
+          CREATE TABLE parking_test.Spots (id INT PRIMARY KEY, available INT NOT NULL);
+          INSERT INTO parking_test.Spots VALUES (1, 1), (2, 0);
+          CREATE USER 'parking_test'@'127.0.0.1' IDENTIFIED BY '$DB_PASSWORD';
+          GRANT SELECT ON parking_test.Spots TO 'parking_test'@'127.0.0.1';
+          SQL
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const spots = () => fetch('http://127.0.0.1:3000/getSpots');
+          async function verify() {
+            const response = await spots();
+            assert.equal(response.status, 200);
+            assert.deepEqual(await response.json(), [{id:1, available:1}, {id:2, available:0}]);
+            console.log('Same node process recovered and returned two test rows from MySQL.');
+            for (let i=2; i<100; i++) {
+              const response = await spots();
+              assert.equal(response.status, 200);
+              await response.text();
+            }
+            assert.equal((await spots()).status, 429);
+            console.log('Rate limiting returned 429 on request 101.');
+          }
+          verify();
+          NODE
