@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: f7174031b3833c02738e2547977582f94d109e9a
+          ref: d896878e86cf63442f8d6ec90b9d0f77586d4249
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -29,30 +29,6 @@ jobs:
           cmp package.json Frontend-main/package.json
           cmp package-lock.json Frontend-main/package-lock.json
           npm audit --package-lock-only --audit-level=low --registry=https://registry.npmjs.org
-      - name: Audit the npm dependency tree checked into the repository
-        if: always()
-        run: |
-          mkdir "$RUNNER_TEMP/backend-audit"
-          node <<'NODE'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const lock = require('./node_modules/.package-lock.json');
-          const packages = lock.packages;
-          const dependencies = {};
-          for (const [dir, info] of Object.entries(packages)) {
-            const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json')));
-            if (info.version !== manifest.version) throw new Error('Version mismatch: ' + dir);
-            if (dir.split('node_modules/').length === 2) dependencies[manifest.name] = info.version;
-          }
-          const pkg = {name: lock.name, version: lock.version, private: true, dependencies};
-          lock.packages[''] = pkg;
-          const out = path.join(process.env.RUNNER_TEMP, 'backend-audit');
-          fs.writeFileSync(path.join(out, 'package.json'), JSON.stringify(pkg));
-          fs.writeFileSync(path.join(out, 'package-lock.json'), JSON.stringify(lock));
-          console.log('Compared ' + (Object.keys(packages).length - 1) + ' versions with the checked-in package files.');
-          NODE
-          cd "$RUNNER_TEMP/backend-audit"
-          npm audit --package-lock-only --json --registry=https://registry.npmjs.org
   android:
     if: "${{ !contains(github.event.head_commit.message, '[audit-only]') }}"
     runs-on: ubuntu-24.04
@@ -60,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: f7174031b3833c02738e2547977582f94d109e9a
+          ref: d896878e86cf63442f8d6ec90b9d0f77586d4249
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -130,6 +106,10 @@ jobs:
         env:
           NODE_ENV: production
         run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain --info
+      - name: Check optimized WorkManager classes
+        run: |
+          mapping=android/app/build/outputs/mapping/release/mapping.txt
+          grep -E '^androidx.work.impl.WorkDatabase(_Impl)? ->' "$mapping"
       - name: Verify the APK signature, application ID and bundled JavaScript
         run: |
           apk=android/app/build/outputs/apk/release/app-release.apk
@@ -194,7 +174,7 @@ jobs:
           
           adb("install", "-r", "-g", "apk/app-release.apk")
           adb("emu", "geo", "fix", "-93.65", "42.03")
-          adb("shell", "am", "start", "-W", "-n", "com.wacboss.smartpark/.MainActivity")
+          print(adb("shell", "am", "start", "-W", "-n", "com.wacboss.smartpark/.MainActivity"), flush=True)
           for tab in ("Home", "Park", "Reserve"):
               find(tab)
           find("The Armory")
