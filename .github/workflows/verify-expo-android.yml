@@ -13,29 +13,251 @@ env:
   EXPO_NO_TELEMETRY: '1'
 
 jobs:
-  lock:
+  backend:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: d896878e86cf63442f8d6ec90b9d0f77586d4249
+          ref: d9f7a22dacfe0b5599230fe0b2fef4ce92b44c08
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Refresh the Expo SDK 58 patch versions
+      - name: Audit the server and both Expo manifests
         run: |
-          npm pkg set 'dependencies.expo=58.1.3' 'dependencies.expo-router=~58.1.0'
-          npm install --package-lock-only --no-audit --no-fund --ignore-scripts
-          npm ci --no-audit --no-fund
-          npx --no-install expo install --check
-          npm audit --audit-level=low
-          git diff --stat
-          sha256sum package-lock.json
-          echo "BEGIN-MANIFEST"
-          cat package.json
-          echo "END-MANIFEST"
-          echo "BEGIN-LOCKFILE"
-          cat package-lock.json
-          echo "END-LOCKFILE"
+          test -z "$(git ls-files -- node_modules/)"
+          echo "0f4a3f5fd6d67b21cdd1452657857201dc3182e00a4623eff30c28bf1b1a84d4  backend/package-lock.json" | sha256sum --check
+          npm ci --prefix backend --no-audit --no-fund
+          npm audit --prefix backend --audit-level=low
+          npm audit --package-lock-only --audit-level=low
+          npm audit --prefix Frontend-main --package-lock-only --audit-level=low
+          npm ls --prefix backend express express-rate-limit mysql2 qs path-to-regexp proxy-addr body-parser
+      - name: Verify server startup, spot lookup, database errors and request limiting on loopback
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const http = require('node:http');
+          const { once } = require('node:events');
+          const mysql = require('./backend/node_modules/mysql2');
+          let count = 0;
+          const sample = [{ id: 1, available: true }];
+          mysql.createConnection = () => ({
+            query(sql, callback) {
+              assert.equal(sql, 'SELECT * FROM Spots');
+              count++;
+              if (count === 2) return callback({code: 'MOCK_DB_ERROR'});
+              callback(null, sample);
+            }
+          });
+          let server;
+          const listen = http.Server.prototype.listen;
+          http.Server.prototype.listen = function () {
+            server = this;
+            return listen.call(this, 0, '127.0.0.1');
+          };
+          require('./index');
+          http.Server.prototype.listen = listen;
+          async function verify() {
+            await once(server, 'listening');
+            const address = 'http://127.0.0.1:' + server.address().port;
+            const getSpots = () => fetch(address + '/getSpots');
+            assert.equal((await fetch(address)).status, 200);
+            assert.deepEqual(await (await getSpots()).json(), sample);
+            const failed = await getSpots();
+            assert.equal(failed.status, 500);
+            assert.deepEqual(await failed.json(), { error: 'Unable to retrieve spots.' });
+            for (let i = 2; i < 100; i++) {
+              const response = await getSpots();
+              assert.equal(response.status, 200);
+              await response.text();
+            }
+            assert.equal((await getSpots()).status, 429);
+            assert.equal(count, 100);
+            console.log('Passed root startup, successful lookup, sanitized database error and rate limiting.');
+          }
+          verify().finally(() => server.close());
+          NODE
+  npm-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 82d6fcb46aef47f1377c9fb6a8d7d20f268fc345
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Audit both committed npm dependency trees
+        run: |
+          cmp package.json Frontend-main/package.json
+          cmp package-lock.json Frontend-main/package-lock.json
+          npm audit --package-lock-only --audit-level=low --registry=https://registry.npmjs.org
+  android:
+    if: "${{ !contains(github.event.head_commit.message, '[audit-only]') }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 82d6fcb46aef47f1377c9fb6a8d7d20f268fc345
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install committed dependencies
+        run: |
+          cmp package.json Frontend-main/package.json
+          cmp package-lock.json Frontend-main/package-lock.json
+          echo "638069e74453616e890eab2b98ee2883d0d0e3e0792746b07b6a189f2b5c1634  package-lock.json" | sha256sum --check
+          npm ci --include=dev --no-audit --no-fund
+      - name: Check Expo SDK compatibility
+        run: npx --no-install expo install --check
+      - name: Verify Maps config with and without a build key
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          for (const base of ['.', './Frontend-main']) {
+            const configure = require(base + '/app.config.js');
+            const config = require(base + '/app.json').expo;
+            delete process.env.GOOGLE_MAPS_API_KEY;
+            assert.equal(configure({config}).extra.androidMapsEnabled, false);
+            process.env.GOOGLE_MAPS_API_KEY = 'ci-placeholder';
+            const withKey = configure({config});
+            assert.equal(withKey.extra.androidMapsEnabled, true);
+            assert.deepEqual(withKey.plugins.at(-1), ['react-native-maps', {androidGoogleMapsApiKey: 'ci-placeholder'}]);
+          }
+          NODE
+      - name: Bundle Android JavaScript and assets
+        run: npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/export" --max-workers 2
+      - name: Generate Android sources
+        run: npx --no-install expo prebuild --platform android --no-install
+      - name: Cache Gradle's published toolchain resolver for this runner
+        env:
+          PLUGIN_JAR_SHA256: 78b86a47dfdf7697c9bd15da78983fd80da7247d6e02fc106bdf07e0388b60a8
+        run: |
+          repo="$RUNNER_TEMP/gradle-plugin-cache"
+          marker=org/gradle/toolchains/foojay-resolver-convention/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin/1.0.0/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin-1.0.0
+          impl=org/gradle/toolchains/foojay-resolver/1.0.0/foojay-resolver-1.0.0
+          mkdir -p "$repo/$(dirname "$marker")" "$repo/$(dirname "$impl")" "$HOME/.gradle/init.d"
+          for file in "$marker.pom" "$impl.pom" "$impl.module" "$impl.jar"; do
+            curl --fail --location --retry 3 --retry-delay 3 --silent --show-error "https://plugins.gradle.org/m2/$file" --output "$repo/$file"
+          done
+          echo "$PLUGIN_JAR_SHA256  $repo/$impl.jar" | sha256sum --check
+          cat > "$HOME/.gradle/init.d/foojay-cache.gradle" <<'GRADLE'
+          beforeSettings { settings ->
+            settings.pluginManagement.repositories.exclusiveContent {
+              forRepository {
+                settings.pluginManagement.repositories.maven {
+                  url = new File(System.getenv("RUNNER_TEMP"), "gradle-plugin-cache").toURI()
+                }
+              }
+              filter {
+                includeModule("org.gradle.toolchains.foojay-resolver-convention", "org.gradle.toolchains.foojay-resolver-convention.gradle.plugin")
+                includeModule("org.gradle.toolchains", "foojay-resolver")
+              }
+            }
+            settings.pluginManagement.repositories.google()
+            settings.pluginManagement.repositories.mavenCentral()
+            settings.pluginManagement.repositories.gradlePluginPortal()
+          }
+          GRADLE
+      - name: Compile the Android release APK
+        working-directory: android
+        env:
+          NODE_ENV: production
+        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain --info
+      - name: Check optimized WorkManager classes
+        run: |
+          mapping=android/app/build/outputs/mapping/release/mapping.txt
+          grep -E '^androidx.work.impl.WorkDatabase(_Impl)? ->' "$mapping"
+      - name: Verify the APK signature, application ID and bundled JavaScript
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          tools_dir=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools_dir/apksigner" verify --verbose --print-certs "$apk"
+          "$tools_dir/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.wacboss.smartpark'" "$RUNNER_TEMP/badging.txt"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+          grep -Fx 'assets/index.android.bundle' "$RUNNER_TEMP/apk-entries.txt"
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SmartPark-android-release
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+          if-no-files-found: error
+  smoke:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: SmartPark-android-release
+          path: apk
+      - name: Prepare emulator smoke test
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          cat > "$RUNNER_TEMP/smoke.py" <<'PY'
+          import re
+          import subprocess
+          import time
+          import xml.etree.ElementTree as ET
+          
+          def adb(*args):
+              return subprocess.check_output(["adb", *args], text=True, stderr=subprocess.STDOUT)
+          
+          def find(label, timeout=55):
+              deadline = time.monotonic() + timeout
+              while time.monotonic() < deadline:
+                  if not adb("shell", "pidof", "com.wacboss.smartpark").strip():
+                      raise RuntimeError("The app process stopped")
+                  try:
+                      adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
+                      tree = ET.fromstring(adb("shell", "cat", "/sdcard/window.xml"))
+                  except (ET.ParseError, subprocess.CalledProcessError):
+                      time.sleep(1)
+                      continue
+                  for node in tree.iter("node"):
+                      attrs = node.attrib
+                      if attrs.get("text") == label or attrs.get("content-desc", "").split(",")[0] == label:
+                          return attrs
+                  time.sleep(1)
+              print([(e.get("text"), e.get("content-desc")) for e in tree.iter("node") if e.get("text") or e.get("content-desc")], flush=True)
+              raise RuntimeError(f"Timed out waiting for {label}")
+          
+          def tap(label):
+              attrs = find(label)
+              x1, y1, x2, y2 = map(int, re.findall(r"\d+", attrs["bounds"]))
+              adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+          
+          adb("install", "-r", "-g", "apk/app-release.apk")
+          adb("emu", "geo", "fix", "-93.65", "42.03")
+          print(adb("shell", "am", "start", "-W", "-n", "com.wacboss.smartpark/.MainActivity"), flush=True)
+          for tab in ("Home", "Park", "Reserve"):
+              find(tab)
+          find("The Armory")
+          tap("Park")
+          find("Settings!")
+          tap("Reserve")
+          find("Checkout")
+          tap("Home")
+          find("The Armory")
+          print("The release APK launched and its Park, Reserve and Home tabs responded.")
+          PY
+      - name: Install and exercise the signed release APK
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: python "$RUNNER_TEMP/smoke.py" || { adb logcat -b crash -d -t 100; adb logcat -d -s ReactNativeJS:E | tail -40; exit 1; }
