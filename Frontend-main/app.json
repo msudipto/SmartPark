@@ -39,7 +39,8 @@
           "locationAlwaysAndWhenInUsePermission": "Allow $(PRODUCt_NAME) to use your location.",
           "isAndroidForegraoundServiceEnable": true
         }
-      ]
+      ],
+      "./plugins/withStripeIssuingFix"
     ],
     "extra": {
       "eas": {
