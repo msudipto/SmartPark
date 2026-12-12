@@ -11,6 +11,7 @@ const pool = mysql.createPool({
     host: process.env.DB_HOST,
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
+    serverPublicKey: process.env.DB_SERVER_PUBLIC_KEY,
     database: process.env.DB
 })
 
