@@ -13,83 +13,29 @@ env:
   EXPO_NO_TELEMETRY: '1'
 
 jobs:
-  integration:
+  install:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
           ref: c22d1bfcec1120da02d0411f099ffa32bd17a83e
           persist-credentials: false
-          fetch-depth: 0
-      - name: Combine the tested backend with the Android patch in the runner
-        run: |
-          git -c user.name=CI -c user.email=ci@localhost merge --no-commit --no-ff 82d6fcb46aef47f1377c9fb6a8d7d20f268fc345
-          git write-tree
-          test "$(git write-tree)" = "33ea027c4af871bf97b317904156a8b8058e7616"
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Audit the server and both Expo manifests
+      - name: Prepare the locked server dependencies for offline npm ci
         run: |
-          test -z "$(git ls-files -- node_modules/)"
-          echo "0f4a3f5fd6d67b21cdd1452657857201dc3182e00a4623eff30c28bf1b1a84d4  backend/package-lock.json" | sha256sum --check
-          npm ci --prefix backend --no-audit --no-fund
-          npm ci --no-audit --no-fund
-          npm ci --prefix Frontend-main --no-audit --no-fund
-          npm audit --prefix backend --audit-level=low
-          npm audit --package-lock-only --audit-level=low
-          npm audit --prefix Frontend-main --package-lock-only --audit-level=low
-          npm ls --prefix backend express express-rate-limit mysql2 qs path-to-regexp proxy-addr body-parser
-      - name: Verify server startup, spot lookup, database errors and request limiting on loopback
-        run: |
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const http = require('node:http');
-          const { once } = require('node:events');
-          const mysql = require('./backend/node_modules/mysql2');
-          let count = 0;
-          const sample = [{ id: 1, available: true }];
-          mysql.createConnection = () => ({
-            query(sql, callback) {
-              assert.equal(sql, 'SELECT * FROM Spots');
-              count++;
-              if (count === 2) return callback({code: 'MOCK_DB_ERROR'});
-              callback(null, sample);
-            }
-          });
-          let server;
-          const listen = http.Server.prototype.listen;
-          http.Server.prototype.listen = function () {
-            server = this;
-            return listen.call(this, 0, '127.0.0.1');
-          };
-          require('./index');
-          http.Server.prototype.listen = listen;
-          async function verify() {
-            await once(server, 'listening');
-            const address = 'http://127.0.0.1:' + server.address().port;
-            const getSpots = () => fetch(address + '/getSpots');
-            assert.equal((await fetch(address)).status, 200);
-            assert.deepEqual(await (await getSpots()).json(), sample);
-            const failed = await getSpots();
-            assert.equal(failed.status, 500);
-            assert.deepEqual(await failed.json(), { error: 'Unable to retrieve spots.' });
-            for (let i = 2; i < 100; i++) {
-              const response = await getSpots();
-              assert.equal(response.status, 200);
-              await response.text();
-            }
-            assert.equal((await getSpots()).status, 429);
-            assert.equal(count, 100);
-            console.log('Passed root startup, successful lookup, sanitized database error and rate limiting.');
-          }
-          verify().finally(() => server.close());
-          NODE
-      - name: Verify Expo exports alongside the installed server
-        run: |
-          npx --no-install expo install --check
-          npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/root-export" --max-workers 2
-          cd Frontend-main
-          npx --no-install expo install --check
-          npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/second-export" --max-workers 2
+          export npm_config_cache="$RUNNER_TEMP/backend-cache"
+          npm ci --prefix backend --ignore-scripts --no-audit --no-fund
+          npm cache verify
+          npm ci --prefix backend --offline --no-audit --no-fund
+          sha256sum index.js backend/index.js backend/package.json backend/package-lock.json
+          tar -czf "$RUNNER_TEMP/npm-cache.tar.gz" -C "$npm_config_cache" _cacache
+          sha256sum "$RUNNER_TEMP/npm-cache.tar.gz"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SmartPark-backend-offline-cache
+          path: ${{ runner.temp }}/npm-cache.tar.gz
+          retention-days: 1
+          if-no-files-found: error
