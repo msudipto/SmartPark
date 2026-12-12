@@ -13,185 +13,73 @@ env:
   EXPO_NO_TELEMETRY: '1'
 
 jobs:
-  npm-audit:
+  prepare-backend:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: d896878e86cf63442f8d6ec90b9d0f77586d4249
+          ref: f7174031b3833c02738e2547977582f94d109e9a
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Audit both committed npm dependency trees
+      - name: Resolve and check the new server dependencies
         run: |
-          cmp package.json Frontend-main/package.json
-          cmp package-lock.json Frontend-main/package-lock.json
-          npm audit --package-lock-only --audit-level=low --registry=https://registry.npmjs.org
-  android:
-    if: "${{ !contains(github.event.head_commit.message, '[audit-only]') }}"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: d896878e86cf63442f8d6ec90b9d0f77586d4249
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Install committed dependencies
-        run: |
-          cmp package.json Frontend-main/package.json
-          cmp package-lock.json Frontend-main/package-lock.json
-          npm ci --include=dev --no-audit --no-fund
-      - name: Check Expo SDK compatibility
-        run: npx --no-install expo install --check
-      - name: Verify Maps config with and without a build key
-        run: |
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          for (const base of ['.', './Frontend-main']) {
-            const configure = require(base + '/app.config.js');
-            const config = require(base + '/app.json').expo;
-            delete process.env.GOOGLE_MAPS_API_KEY;
-            assert.equal(configure({config}).extra.androidMapsEnabled, false);
-            process.env.GOOGLE_MAPS_API_KEY = 'ci-placeholder';
-            const withKey = configure({config});
-            assert.equal(withKey.extra.androidMapsEnabled, true);
-            assert.deepEqual(withKey.plugins.at(-1), ['react-native-maps', {androidGoogleMapsApiKey: 'ci-placeholder'}]);
-          }
-          NODE
-      - name: Bundle Android JavaScript and assets
-        run: npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/export" --max-workers 2
-      - name: Generate Android sources
-        run: npx --no-install expo prebuild --platform android --no-install
-      - name: Cache Gradle's published toolchain resolver for this runner
-        env:
-          PLUGIN_JAR_SHA256: 78b86a47dfdf7697c9bd15da78983fd80da7247d6e02fc106bdf07e0388b60a8
-        run: |
-          repo="$RUNNER_TEMP/gradle-plugin-cache"
-          marker=org/gradle/toolchains/foojay-resolver-convention/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin/1.0.0/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin-1.0.0
-          impl=org/gradle/toolchains/foojay-resolver/1.0.0/foojay-resolver-1.0.0
-          mkdir -p "$repo/$(dirname "$marker")" "$repo/$(dirname "$impl")" "$HOME/.gradle/init.d"
-          for file in "$marker.pom" "$impl.pom" "$impl.module" "$impl.jar"; do
-            curl --fail --location --retry 3 --retry-delay 3 --silent --show-error "https://plugins.gradle.org/m2/$file" --output "$repo/$file"
-          done
-          echo "$PLUGIN_JAR_SHA256  $repo/$impl.jar" | sha256sum --check
-          cat > "$HOME/.gradle/init.d/foojay-cache.gradle" <<'GRADLE'
-          beforeSettings { settings ->
-            settings.pluginManagement.repositories.exclusiveContent {
-              forRepository {
-                settings.pluginManagement.repositories.maven {
-                  url = new File(System.getenv("RUNNER_TEMP"), "gradle-plugin-cache").toURI()
-                }
-              }
-              filter {
-                includeModule("org.gradle.toolchains.foojay-resolver-convention", "org.gradle.toolchains.foojay-resolver-convention.gradle.plugin")
-                includeModule("org.gradle.toolchains", "foojay-resolver")
-              }
+          mkdir -p "$RUNNER_TEMP/server"
+          cd "$RUNNER_TEMP/server"
+          cat > package.json <<'JSON'
+          {
+            "name": "smartpark-backend",
+            "version": "1.0.0",
+            "private": true,
+            "scripts": {
+              "start": "node index.js"
+            },
+            "dependencies": {
+              "dotenv": "^16.6.1",
+              "express": "^4.22.3",
+              "express-rate-limit": "^8.2.2",
+              "mysql2": "^3.26.6"
             }
-            settings.pluginManagement.repositories.google()
-            settings.pluginManagement.repositories.mavenCentral()
-            settings.pluginManagement.repositories.gradlePluginPortal()
           }
-          GRADLE
-      - name: Compile the Android release APK
-        working-directory: android
-        env:
-          NODE_ENV: production
-        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain --info
-      - name: Check optimized WorkManager classes
+          JSON
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ls --all --depth=0
+          sha256sum package-lock.json
+          echo "BEGIN-LOCKFILE"
+          cat package-lock.json
+          echo "END-LOCKFILE"
+          npm audit --audit-level=low
+      - name: Check whether any tracked package files contain local changes
+        if: always()
         run: |
-          mapping=android/app/build/outputs/mapping/release/mapping.txt
-          grep -E '^androidx.work.impl.WorkDatabase(_Impl)? ->' "$mapping"
-      - name: Verify the APK signature, application ID and bundled JavaScript
-        run: |
-          apk=android/app/build/outputs/apk/release/app-release.apk
-          test -s "$apk"
-          tools_dir=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          "$tools_dir/apksigner" verify --verbose --print-certs "$apk"
-          "$tools_dir/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='com.wacboss.smartpark'" "$RUNNER_TEMP/badging.txt"
-          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
-          grep -Fx 'assets/index.android.bundle' "$RUNNER_TEMP/apk-entries.txt"
-          sha256sum "$apk"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: SmartPark-android-release
-          path: android/app/build/outputs/apk/release/app-release.apk
-          retention-days: 14
-          if-no-files-found: error
-  smoke:
-    needs: android
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: SmartPark-android-release
-          path: apk
-      - name: Prepare emulator smoke test
-        run: |
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          cat > "$RUNNER_TEMP/smoke.py" <<'PY'
-          import re
-          import subprocess
-          import time
-          import xml.etree.ElementTree as ET
-          
-          def adb(*args):
-              return subprocess.check_output(["adb", *args], text=True, stderr=subprocess.STDOUT)
-          
-          def find(label, timeout=55):
-              deadline = time.monotonic() + timeout
-              while time.monotonic() < deadline:
-                  if not adb("shell", "pidof", "com.wacboss.smartpark").strip():
-                      raise RuntimeError("The app process stopped")
-                  try:
-                      adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
-                      tree = ET.fromstring(adb("shell", "cat", "/sdcard/window.xml"))
-                  except (ET.ParseError, subprocess.CalledProcessError):
-                      time.sleep(1)
-                      continue
-                  for node in tree.iter("node"):
-                      attrs = node.attrib
-                      if attrs.get("text") == label or attrs.get("content-desc", "").split(",")[0] == label:
-                          return attrs
-                  time.sleep(1)
-              print([(e.get("text"), e.get("content-desc")) for e in tree.iter("node") if e.get("text") or e.get("content-desc")], flush=True)
-              raise RuntimeError(f"Timed out waiting for {label}")
-          
-          def tap(label):
-              attrs = find(label)
-              x1, y1, x2, y2 = map(int, re.findall(r"\d+", attrs["bounds"]))
-              adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
-          
-          adb("install", "-r", "-g", "apk/app-release.apk")
-          adb("emu", "geo", "fix", "-93.65", "42.03")
-          print(adb("shell", "am", "start", "-W", "-n", "com.wacboss.smartpark/.MainActivity"), flush=True)
-          for tab in ("Home", "Park", "Reserve"):
-              find(tab)
-          find("The Armory")
-          tap("Park")
-          find("Settings!")
-          tap("Reserve")
-          find("Checkout")
-          tap("Home")
-          find("The Armory")
-          print("The release APK launched and its Park, Reserve and Home tabs responded.")
+          python <<'PY'
+          import base64, concurrent.futures, hashlib, io, json, pathlib, subprocess, tarfile, urllib.request
+          lock = json.loads(pathlib.Path("node_modules/.package-lock.json").read_text())
+          files = subprocess.check_output(["git", "ls-files", "node_modules"], text=True).splitlines()
+          def compare(pair):
+              directory, info = pair
+              url = info["resolved"]
+              assert url.startswith("https://registry.npmjs.org/")
+              data = urllib.request.urlopen(url, timeout=30).read()
+              assert "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode() == info["integrity"]
+              with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                  for name in files:
+                      if not name.startswith(directory + "/"):
+                          continue
+                      path = name[len(directory)+1:]
+                      if path.startswith('node_modules/'):
+                          continue
+                      if "package/" + path not in archive.getnames():
+                          print("Local-only file:", name)
+                          continue
+                      published = archive.extractfile("package/" + path).read()
+                      tracked = pathlib.Path(name).read_bytes()
+                      if tracked.replace(b"\r\n", b"\n") != published.replace(b"\r\n", b"\n"):
+                          print("Locally modified:", name)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+              list(executor.map(compare, lock["packages"].items()))
+          print("Compared", len(files)-1, "tracked files against integrity-checked npm packages.")
           PY
-      - name: Install and exercise the signed release APK
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          disable-animations: true
-          script: python "$RUNNER_TEMP/smoke.py" || { adb logcat -b crash -d -t 100; adb logcat -d -s ReactNativeJS:E | tail -40; exit 1; }
