@@ -19,14 +19,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 34c0a8e19102de5375780066d49f7b43728cb69a
+          ref: acf986bcf9ef1d6f0bf72fff2daf713fbb791478
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
       - name: Install and audit the exact local server revision
         run: |
-          echo "3f7e84d8d6e637b820fb5e67fcea20504872b3daefbb6d8df0edee4adbb4a9b3  backend/index.js" | sha256sum -c
+          echo "773bd3081c7e40277c99b868004fcf4e686702e08035030473074fe10de7cc80  backend/index.js" | sha256sum -c
           npm ci --prefix backend --no-audit --no-fund
           npm audit --prefix backend --audit-level=low
       - name: Start node index.js before MySQL and verify recovery, query results and request limits
@@ -38,6 +38,12 @@ jobs:
         run: |
           export DB_PASSWORD="$(openssl rand -hex 18)"
           echo "::add-mask::$DB_PASSWORD"
+          if ! sudo test -s /var/lib/mysql/public_key.pem; then
+            sudo systemctl start mysql
+            sudo systemctl stop mysql
+          fi
+          export DB_SERVER_PUBLIC_KEY="$(sudo cat /var/lib/mysql/public_key.pem)"
+          test -n "$DB_SERVER_PUBLIC_KEY"
           node index.js &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
