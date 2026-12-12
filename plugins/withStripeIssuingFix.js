@@ -24,9 +24,11 @@ module.exports = function withStripeIssuingFix(config) {
   });
 
   return withAppBuildGradle(config, (config) => {
-    const rules = "android.buildTypes.release.proguardFile(rootProject.file('../plugins/stripe-issuing.pro'))";
-    if (!config.modResults.contents.includes(rules)) {
-      config.modResults.contents += '\n' + rules + '\n';
+    for (const name of ['stripe-issuing.pro', 'workmanager.pro']) {
+      const rule = `android.buildTypes.release.proguardFile(rootProject.file('../plugins/${name}'))`;
+      if (!config.modResults.contents.includes(rule)) {
+        config.modResults.contents += '\n' + rule + '\n';
+      }
     }
     return config;
   });
